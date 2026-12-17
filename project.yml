@@ -1,0 +1,20 @@
+name: Tennis
+targets:
+  Tennis:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources: [Sources]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.example.airplanetennis
+      TARGETED_DEVICE_FAMILY: "1"
+      SWIFT_VERSION: "5.0"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Tennis
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSLocalNetworkUsageDescription: Connects to the other player's phone.
+        NSBluetoothAlwaysUsageDescription: Connects to the other player's phone.
+        NSBonjourServices: [_lob-tennis._tcp, _lob-tennis._udp]
