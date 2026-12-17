@@ -1,0 +1,14 @@
+name: Build app
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen
+      - run: xcodebuild -project Tennis.xcodeproj -target Tennis -sdk iphoneos -configuration Release CODE_SIGNING_ALLOWED=NO SYMROOT="$PWD/build" build
+      - run: mkdir Payload && cp -R build/Release-iphoneos/Tennis.app Payload/ && zip -r Tennis.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tennis
+          path: Tennis.ipa
