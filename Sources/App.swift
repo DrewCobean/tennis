@@ -57,6 +57,7 @@ final class Game: NSObject, ObservableObject {
     private(set) var solo = false
     private var cpuOffset = 0.0
     private var normalMode = false
+    var goal = [0.5, 0.88]
     private var freeze = 0
     var trail: [[Double]] = []
     private var cpuSpeed = 0.008
@@ -65,6 +66,7 @@ final class Game: NSObject, ObservableObject {
 
     private func fresh() -> GameState {
         var n = GameState()
+        goal = side == 0 ? [0.5, 0.88] : [0.5, 0.12]
         n.hat = s.hat
         n.normal = normalMode
         if normalMode { n.started = true; n.ready = [true, true] } else { n.ready[1] = solo }
@@ -164,13 +166,20 @@ final class Game: NSObject, ObservableObject {
     }
 
     // x and y are in court coordinates (0...1)
+    // where your finger wants you; you run there at a limited speed
     func move(x: Double, y: Double) {
         let cx = min(max(x, 0), 1)
         let cy = side == 0 ? min(max(y, 0.8), 0.97) : min(max(y, 0.03), 0.2)
-        if !s.live && s.server == side {   // serve from behind the baseline
-            let half = rightSide(side) ? min(max(cx, 0.52), 0.78) : min(max(cx, 0.22), 0.48)
-            s.p[side] = [half, side == 0 ? 0.94 : 0.06]
-        } else { s.p[side] = [cx, cy] }
+        goal = [cx, cy]
+    }
+
+    private func advance(_ dt: Double) {
+        if !s.live && !s.over && s.server == side { goal = s.p[side] }   // serving: stand still
+        let sp = (rk(side) == 5 ? 1.6 : 1.0) * 0.9 * dt
+        let dx = goal[0] - s.p[side][0], dy = goal[1] - s.p[side][1]
+        let d = (dx * dx + dy * dy).squareRoot()
+        let k = d > sp ? sp / d : 1
+        s.p[side] = [s.p[side][0] + dx * k, s.p[side][1] + dy * k]
     }
 
     // serve, or start a rematch
@@ -220,11 +229,11 @@ final class Game: NSObject, ObservableObject {
     private func serve(_ i: Int) {
         let off = abs(s.vz)
         let miss = off < 0.2 ? 0.015 : (off < 0.4 ? 0.04 : 0.11)
-        var tx = (rightSide(i) ? 0.35 : 0.65) + s.aim[i] * 0.17 + Double.random(in: -miss...miss)
+        var tx = (rightSide(i) ? 0.3 : 0.7) + s.aim[i] * 0.2 + Double.random(in: -miss...miss)
         var depth = 0.15 + Double.random(in: -miss...miss)
         if rk(i) == 6 {   // Safety racket: always in the box
-            let c = rightSide(i) ? 0.35 : 0.65
-            tx = min(max(tx, c - 0.12), c + 0.12)
+            let c = rightSide(i) ? 0.3 : 0.7
+            tx = min(max(tx, c - 0.15), c + 0.15)
             depth = min(max(depth, 0.1), 0.2)
         }
         s.power = off < 0.2 || rk(i) == 1
@@ -260,7 +269,8 @@ final class Game: NSObject, ObservableObject {
         if s.live || s.over { trail.append([s.bx, s.by, s.bz]); if trail.count > 12 { trail.removeFirst() } } else { trail.removeAll() }
         let dt = 1.0 / 60.0
         let g = motion.deviceMotion?.gravity.x ?? 0
-        s.aim[side] = min(max(g / 0.35, -1), 1) * (side == 0 ? 1 : -1)
+        s.aim[side] = min(max(g / 0.25, -1), 1) * (side == 0 ? 1 : -1)
+        advance(dt)
         if let t = remote {
             let o = 1 - side
             s.p[o] = [s.p[o][0] + (t[0] - s.p[o][0]) * 0.4, s.p[o][1] + (t[1] - s.p[o][1]) * 0.4]
@@ -288,7 +298,7 @@ final class Game: NSObject, ObservableObject {
         } else if !s.live {
             let i = s.server
             let x = s.p[i][0]
-            s.p[i] = [rightSide(i) ? min(max(x, 0.52), 0.78) : min(max(x, 0.22), 0.48), i == 0 ? 0.94 : 0.06]
+            s.p[i] = [rightSide(i) ? min(max(x, 0.52), 0.9) : min(max(x, 0.1), 0.48), i == 0 ? 0.94 : 0.06]
             s.bx = s.p[i][0]
             s.by = s.p[i][1] + (i == 0 ? -0.02 : 0.02)
             if s.toss {
@@ -308,10 +318,10 @@ final class Game: NSObject, ObservableObject {
                     let up = s.hitter == 0
                     let inY = up ? (s.by >= 0.08 && s.by < 0.5) : (s.by > 0.5 && s.by <= 0.92)
                     if s.serving {
-                        let inBox = rightSide(s.hitter) ? (s.bx >= 0.2 && s.bx <= 0.5) : (s.bx >= 0.5 && s.bx <= 0.8)
+                        let inBox = rightSide(s.hitter) ? (s.bx >= 0.1 && s.bx <= 0.5) : (s.bx >= 0.5 && s.bx <= 0.9)
                         if !(inBox && inY && abs(s.by - 0.5) <= 0.21) { fault() }
                         else { s.faults = 0 }
-                    } else if !(inY && s.bx >= 0.2 && s.bx <= 0.8) { point(to: 1 - s.hitter, note: 3) }
+                    } else if !(inY && s.bx >= 0.1 && s.bx <= 0.9) { point(to: 1 - s.hitter, note: 3) }
                 } else { point(to: s.hitter) }
             } else if s.by < -0.1 || s.by > 1.1 {
                 if s.bounces > 0 { point(to: s.hitter) }
@@ -367,15 +377,16 @@ final class Game: NSObject, ObservableObject {
         s.isSuper = superShot
         let k = superShot ? -1 : rk(i)
         let miss = lunge ? 0.12 : (weak ? 0.08 : 0.02)
-        var tx = 0.5 + s.aim[i] * 0.36 + Double.random(in: -miss...miss)
+        var tx = 0.5 + s.aim[i] * 0.46 + Double.random(in: -miss...miss)
         var depth = weak ? Double.random(in: 0.12...0.2) : Double.random(in: 0.22...0.36)
-        if k == 6 { tx = min(max(tx, 0.25), 0.75); depth = min(depth, 0.38) }   // Safety
+        if k == 6 { tx = min(max(tx, 0.15), 0.85); depth = min(depth, 0.38) }   // Safety
         // rallies get faster and faster, power-shot streaks get vicious
         var t = 1.2 * pow(0.93, Double(s.rally))
         if weak { t *= 1.15 }
         if s.power { t *= max(0.5, 0.78 - 0.05 * Double(s.streak)) }
+        t *= 1.12 - 0.3 * min(abs(s.aim[i]), 1)   // wide shots are faster, down the middle is slower
         t = max(t, 0.42)
-        if superShot { tx = s.p[1 - i][0] < 0.5 ? 0.76 : 0.24; depth = 0.3; t = 0.5 }
+        if superShot { tx = s.p[1 - i][0] < 0.5 ? 0.86 : 0.14; depth = 0.3; t = 0.5 }
         s.ax = k == 2 ? (tx > 0.5 ? -1.1 : 1.1) : 0
         if k == 4 { s.zz = true; s.ax = Bool.random() ? 1.8 : -1.8 }
         launch(tx, i == 0 ? 0.5 - depth : 0.5 + depth, t)
@@ -711,6 +722,8 @@ struct ContentView: View {
             Text("\(g.s.points[i])").font(serif(22)).foregroundColor(night)
                 .frame(width: 48, height: 30).background(RoundedRectangle(cornerRadius: 6).fill(cream))
         }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 14).fill(cream.opacity(0.08)))
     }
 
     var padLabel: String {
@@ -808,13 +821,13 @@ struct ContentView: View {
                 if s.shake > 0 {
                     c.translateBy(x: Double.random(in: -1...1) * Double(s.shake) * 0.7, y: Double.random(in: -1...1) * Double(s.shake) * 0.7)
                 }
-                // perspective: far end is small and high, near end is big and low
-                func sc(_ y: Double) -> CGFloat { CGFloat(0.55 + 0.45 * (flip ? 1 - y : y)) }
+                // perspective: wide court, far end smaller and higher
+                func sc(_ y: Double) -> CGFloat { CGFloat(0.66 + 0.34 * (flip ? 1 - y : y)) }
                 func P(_ x: Double, _ y: Double, _ z: Double = 0) -> CGPoint {
                     let v = flip ? 1 - y : y
                     let px = (flip ? 1 - x : x) - 0.5
-                    return CGPoint(x: w / 2 + CGFloat(px) * w * sc(y),
-                                   y: h * CGFloat(0.1 + 0.86 * pow(v, 1.35)) - CGFloat(z) * 80 * sc(y))
+                    return CGPoint(x: w / 2 + CGFloat(px) * w * 0.98 * sc(y),
+                                   y: h * CGFloat(0.16 + 0.8 * pow(v, 1.25)) - CGFloat(z) * 80 * sc(y))
                 }
                 func oval(_ p: CGPoint, _ rx: CGFloat, _ ry: CGFloat) -> Path {
                     Path(ellipseIn: CGRect(x: p.x - rx, y: p.y - ry, width: rx * 2, height: ry * 2))
@@ -826,60 +839,88 @@ struct ContentView: View {
                     p.closeSubpath()
                     return p
                 }
-                func ln(_ a: (Double, Double), _ b: (Double, Double), _ wd: CGFloat) {
+                func seg(_ a: CGPoint, _ b: CGPoint, _ col: Color, _ wd: CGFloat) {
                     var p = Path()
-                    p.move(to: P(a.0, a.1))
-                    p.addLine(to: P(b.0, b.1))
-                    c.stroke(p, with: .color(cream), lineWidth: wd)
+                    p.move(to: a)
+                    p.addLine(to: b)
+                    c.stroke(p, with: .color(col), style: StrokeStyle(lineWidth: wd, lineCap: .round))
                 }
-                // backdrop: the striped sun
-                let sunC = CGPoint(x: w / 2, y: h * 0.17)
-                c.fill(oval(sunC, w * 0.3, w * 0.3), with: .color(sun.opacity(0.9)))
+                func ln(_ a: (Double, Double), _ b: (Double, Double), _ wd: CGFloat) { seg(P(a.0, a.1), P(b.0, b.1), cream, wd) }
+
+                // dusk sky, striped sun, crowd
+                c.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .linearGradient(
+                    Gradient(colors: [night, rgb(0x4A2A55), rgb(0xB5533C)]), startPoint: .zero, endPoint: CGPoint(x: 0, y: h * 0.2)))
+                let sunC = CGPoint(x: w / 2, y: h * 0.1)
+                c.fill(oval(sunC, w * 0.2, w * 0.2), with: .color(sun))
                 for n in 0..<4 {
-                    c.fill(Path(CGRect(x: 0, y: sunC.y + w * 0.05 + CGFloat(n) * w * 0.06, width: w, height: CGFloat(3 + n * 3))), with: .color(night))
+                    c.fill(Path(CGRect(x: 0, y: sunC.y + w * 0.03 + CGFloat(n) * w * 0.04, width: w, height: CGFloat(2 + n * 2))), with: .color(rgb(0x4A2A55)))
                 }
+                c.fill(Path(CGRect(x: 0, y: h * 0.125, width: w, height: h * 0.07)), with: .color(night.opacity(0.95)))
+                for n in 0..<44 {
+                    let x = (CGFloat(n) + 0.5) / 44 * w
+                    c.fill(oval(CGPoint(x: x, y: h * 0.145 + CGFloat((n * 5) % 4) * 2.5), 4.5, 4.5), with: .color([sun, cream, teal, clay][n % 4].opacity(0.5)))
+                }
+                // court: darker surround, mown stripes, lines
                 let tone = rgb(courts[courtSkin].color)
-                c.fill(poly([P(-0.1, 0.0), P(1.1, 0.0), P(1.1, 1.0), P(-0.1, 1.0)]), with: .color(tone.opacity(0.45)))
-                c.fill(poly([P(0.1, 0.08), P(0.9, 0.08), P(0.9, 0.92), P(0.1, 0.92)]), with: .color(tone))
-                ln((0.1, 0.08), (0.9, 0.08), 3); ln((0.1, 0.92), (0.9, 0.92), 3)
-                ln((0.1, 0.08), (0.1, 0.92), 2); ln((0.9, 0.08), (0.9, 0.92), 2)
-                ln((0.2, 0.08), (0.2, 0.92), 3); ln((0.8, 0.08), (0.8, 0.92), 3)
-                ln((0.2, 0.29), (0.8, 0.29), 2); ln((0.2, 0.71), (0.8, 0.71), 2)
+                c.fill(poly([P(-0.1, 0.0), P(1.1, 0.0), P(1.1, 1.0), P(-0.1, 1.0)]), with: .color(tone))
+                c.fill(poly([P(-0.1, 0.0), P(1.1, 0.0), P(1.1, 1.0), P(-0.1, 1.0)]), with: .color(Color.black.opacity(0.3)))
+                c.fill(poly([P(0.02, 0.08), P(0.98, 0.08), P(0.98, 0.92), P(0.02, 0.92)]), with: .color(tone))
+                for n in stride(from: 0, to: 8, by: 2) {
+                    let y0 = 0.08 + 0.84 * Double(n) / 8, y1 = 0.08 + 0.84 * Double(n + 1) / 8
+                    c.fill(poly([P(0.02, y0), P(0.98, y0), P(0.98, y1), P(0.02, y1)]), with: .color(Color.white.opacity(0.06)))
+                }
+                ln((0.02, 0.08), (0.98, 0.08), 3); ln((0.02, 0.92), (0.98, 0.92), 3)
+                ln((0.02, 0.08), (0.02, 0.92), 2); ln((0.98, 0.08), (0.98, 0.92), 2)
+                ln((0.1, 0.08), (0.1, 0.92), 3); ln((0.9, 0.08), (0.9, 0.92), 3)
+                ln((0.1, 0.29), (0.9, 0.29), 2); ln((0.1, 0.71), (0.9, 0.71), 2)
                 ln((0.5, 0.29), (0.5, 0.71), 2)
 
                 func figure(_ i: Int) {
                     let p = P(s.p[i][0], s.p[i][1]), k = sc(s.p[i][1])
                     let rx = CGFloat(g.rk(i) == 8 ? 0.18 : 0.11) * w * k
-                    c.fill(oval(p, rx, 5 * k), with: .color(cream.opacity(0.18)))
-                    c.fill(oval(p, 15 * k, 4 * k), with: .color(night.opacity(0.45)))
-                    c.fill(Path(roundedRect: CGRect(x: p.x - 10 * k, y: p.y - 38 * k, width: 20 * k, height: 34 * k), cornerRadius: 8 * k), with: .color(i == me ? sun : teal))
-                    c.fill(oval(CGPoint(x: p.x, y: p.y - 46 * k), 9 * k, 9 * k), with: .color(cream))
+                    c.fill(oval(p, rx, 5 * k), with: .color(cream.opacity(0.16)))
+                    c.fill(oval(p, 16 * k, 4.5 * k), with: .color(night.opacity(0.5)))
+                    func at(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint { CGPoint(x: p.x + dx * k, y: p.y + dy * k) }
+                    seg(at(-4, -14), at(-6, -1), cream, 4 * k)                    // legs
+                    seg(at(4, -14), at(6, -1), cream, 4 * k)
+                    c.fill(Path(roundedRect: CGRect(x: p.x - 9 * k, y: p.y - 23 * k, width: 18 * k, height: 11 * k), cornerRadius: 3 * k), with: .color(rgb(0x4A3558)))
+                    seg(at(-9, -38), at(-13, -26), cream, 4 * k)                  // arms
+                    seg(at(9, -38), at(22, -30), cream, 4 * k)
+                    c.fill(Path(roundedRect: CGRect(x: p.x - 10 * k, y: p.y - 43 * k, width: 20 * k, height: 22 * k), cornerRadius: 7 * k), with: .color(i == me ? sun : teal))
+                    c.fill(oval(at(0, -51), 8 * k, 8 * k), with: .color(rgb(0xF0C9A0)))
+                    c.fill(Path(ellipseIn: CGRect(x: p.x - 8.5 * k, y: p.y - 60 * k, width: 17 * k, height: 9 * k)), with: .color(night))
                     if s.hat[i] > 0, let e = hats[s.hat[i]].0.first {
-                        c.draw(Text(String(e)).font(.system(size: 22 * k)), at: CGPoint(x: p.x, y: p.y - 58 * k))
+                        c.draw(Text(String(e)).font(.system(size: 22 * k)), at: at(0, -62))
                     }
                     var rc = c
-                    rc.translateBy(x: p.x + 24 * k, y: p.y - 24 * k)
+                    rc.translateBy(x: p.x + 28 * k, y: p.y - 34 * k)
                     rc.scaleBy(x: k, y: k)
                     drawRacket(rc, g.rk(i), .zero)
                 }
                 figure(1 - me)
-                // net
-                let nl = P(0.04, 0.5), nr = P(0.96, 0.5), nlt = P(0.04, 0.5, 0.11), nrt = P(0.96, 0.5, 0.11)
-                c.fill(poly([nl, nr, nrt, nlt]), with: .color(night.opacity(0.5)))
-                var top = Path(); top.move(to: nlt); top.addLine(to: nrt)
-                c.stroke(top, with: .color(cream), lineWidth: 3)
+                // net with mesh and posts
+                let nl = P(-0.02, 0.5), nr = P(1.02, 0.5), nlt = P(-0.02, 0.5, 0.11), nrt = P(1.02, 0.5, 0.11)
+                c.fill(poly([nl, nr, nrt, nlt]), with: .color(night.opacity(0.4)))
+                for n in 0...26 {
+                    let x = -0.02 + 1.04 * Double(n) / 26
+                    seg(P(x, 0.5), P(x, 0.5, 0.11), night.opacity(0.55), 1)
+                }
+                for z in [0.04, 0.08] { seg(P(-0.02, 0.5, z), P(1.02, 0.5, z), night.opacity(0.5), 1) }
+                seg(nlt, nrt, cream, 4)
+                seg(P(-0.02, 0.5), P(-0.02, 0.5, 0.14), night, 4)
+                seg(P(1.02, 0.5), P(1.02, 0.5, 0.14), night, 4)
                 figure(me)
 
                 // your aim: green is safe, orange is close to the line, red is out
                 let mine = s.started && s.winner < 0 && !s.over && ((s.live && s.hitter != me) || (!s.live && s.server == me))
                 if mine {
-                    var lx = 0.5 + s.aim[me] * 0.36, ly = me == 0 ? 0.21 : 0.79
-                    var edge = 0.3 - abs(lx - 0.5)
+                    var lx = 0.5 + s.aim[me] * 0.46, ly = me == 0 ? 0.21 : 0.79
+                    var edge = 0.4 - abs(lx - 0.5)
                     if !s.live {
-                        let cx = g.rightSide(me) ? 0.35 : 0.65
-                        lx = cx + s.aim[me] * 0.17
+                        let cx = g.rightSide(me) ? 0.3 : 0.7
+                        lx = cx + s.aim[me] * 0.2
                         ly = me == 0 ? 0.35 : 0.65
-                        edge = 0.15 - abs(lx - cx)
+                        edge = 0.2 - abs(lx - cx)
                     }
                     let col = edge > 0.06 ? rgb(0x6FE08A) : (edge > 0 ? rgb(0xFFA62B) : rgb(0xFF3B30))
                     let a = P(s.p[me][0], s.p[me][1], 0.15), b = P(lx, ly)
@@ -890,7 +931,7 @@ struct ContentView: View {
                     if g.rk(me) == 9 { c.stroke(oval(b, 16 * sc(ly), 8 * sc(ly)), with: .color(col), lineWidth: 3) }   // Scope
                 }
                 if g.rk(me) == 7 && s.live && s.hitter == me {   // Psychic: their next shot
-                    let o = P(0.5 + s.aim[1 - me] * 0.36, me == 0 ? 0.79 : 0.21)
+                    let o = P(0.5 + s.aim[1 - me] * 0.46, me == 0 ? 0.79 : 0.21)
                     c.stroke(oval(o, 18, 9), with: .color(rgb(0xC48BFF)), style: StrokeStyle(lineWidth: 3, dash: [3, 4]))
                 }
                 // first-bounce shadow
@@ -907,41 +948,46 @@ struct ContentView: View {
                     let call = ["", "FAULT", "DOUBLE FAULT", "OUT!"][s.note]
                     if !call.isEmpty { c.draw(Text(call).font(serif(44)).foregroundColor(rgb(0xFF3B30)), at: CGPoint(x: w / 2, y: h * 0.42)) }
                 }
-                // ball
                 let age = s.tk - s.popTk
                 if !s.pop.isEmpty && age >= 0 && age < 50 {
                     let q = P(s.p[s.popSide][0], s.p[s.popSide][1]), k = sc(s.p[s.popSide][1])
                     let hot = s.pop.hasPrefix("PERFECT") || s.pop == "SUPER!"
-                    c.draw(Text(s.pop).font(serif(22)).foregroundColor(hot ? sun : cream), at: CGPoint(x: q.x, y: q.y - 80 * k - CGFloat(age) * 0.7))
+                    if age < 18 {   // hit burst
+                        c.stroke(oval(CGPoint(x: q.x, y: q.y - 30 * k), CGFloat(12 + age * 2) * k, CGFloat(12 + age * 2) * k), with: .color((hot ? sun : cream).opacity(1 - Double(age) / 18)), lineWidth: 3)
+                    }
+                    c.draw(Text(s.pop).font(serif(22)).foregroundColor(hot ? sun : cream), at: CGPoint(x: q.x, y: q.y - 84 * k - CGFloat(age) * 0.7))
                 }
                 if hidden { return }
                 for (n, q) in g.trail.enumerated() {
                     let a = Double(n) / 12
                     let col = s.isSuper ? rgb(0xFF7A1A) : (s.power ? rgb(0xFF3B30) : rgb(balls[ballSkin].color))
-                    c.fill(oval(P(q[0], q[1], q[2]), CGFloat(2 + a * 5) * sc(q[1]), CGFloat(2 + a * 5) * sc(q[1])), with: .color(col.opacity(a * 0.5)))
+                    let rr = CGFloat(2 + a * 5) * sc(q[1])
+                    c.fill(oval(P(q[0], q[1], q[2]), rr, rr), with: .color(col.opacity(a * 0.5)))
                 }
                 let k = sc(s.by), gp = P(s.bx, s.by), bp = P(s.bx, s.by, max(s.bz, 0))
-                c.fill(oval(gp, 8 * k, 3.5 * k), with: .color(night.opacity(0.45)))
+                c.fill(oval(gp, 9 * k, 4 * k), with: .color(Color.black.opacity(0.4)))
                 let col = s.live && s.isSuper ? rgb(0xFF7A1A) : (s.live && s.power ? rgb(0xFF3B30) : rgb(balls[ballSkin].color))
-                c.fill(oval(bp, 8 * k, 8 * k), with: .color(col))
+                if s.live && s.power { c.fill(oval(bp, 16 * k, 16 * k), with: .color(col.opacity(0.3))) }
+                c.fill(oval(bp, 9 * k, 9 * k), with: .color(col))
+                c.fill(oval(CGPoint(x: bp.x - 2.5 * k, y: bp.y - 3 * k), 2.5 * k, 2.5 * k), with: .color(Color.white.opacity(0.7)))
                 if s.toss {   // serve timing: the ring goes green at the top of the toss
                     let now = abs(s.vz) < 0.2
-                    c.stroke(oval(bp, 18 * k, 18 * k), with: .color(now ? lime : cream.opacity(0.5)), lineWidth: now ? 5 : 2)
-                    if now { c.draw(Text("NOW!").font(serif(24)).foregroundColor(lime), at: CGPoint(x: bp.x, y: bp.y - 34 * k)) }
+                    c.stroke(oval(bp, 20 * k, 20 * k), with: .color(now ? lime : cream.opacity(0.5)), lineWidth: now ? 5 : 2)
+                    if now { c.draw(Text("NOW!").font(serif(26)).foregroundColor(lime), at: CGPoint(x: bp.x, y: bp.y - 36 * k)) }
                 }
             }
             .contentShape(Rectangle())
             .overlay { if !s.started { rollCard } }
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { v in
-                    let start = dragStart ?? g.s.p[me]
+                    let start = dragStart ?? g.goal
                     dragStart = start
-                    let gain = g.rk(me) == 5 ? 2.1 : 1.4
                     let sign: Double = flip ? -1 : 1
-                    g.move(x: start[0] + sign * Double(v.translation.width / w) * gain,
-                           y: start[1] + sign * Double(v.translation.height / h) * 0.6)
+                    g.move(x: start[0] + sign * Double(v.translation.width / w) * 1.2,
+                           y: start[1] + sign * Double(v.translation.height / h) * 0.5)
                 }
                 .onEnded { _ in dragStart = nil })
         }
+        .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 }
