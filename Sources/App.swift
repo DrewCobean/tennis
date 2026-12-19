@@ -26,6 +26,11 @@ struct GameState: Codable {
     var hat = [0, 0]
     var normal = false
     var zz = false, zig = 0.0
+    var meter = [0.0, 0.0]
+    var over = false, streak = 0
+    var mx = 0.5, my = 0.5
+    var isSuper = false
+    var pop = "", popSide = 0, popTk = 0, tk = 0, shake = 0
     var lx = 0.5, ly = 0.5
     var toss = false, serving = false, power = false
     var faults = 0, note = 0
@@ -52,6 +57,8 @@ final class Game: NSObject, ObservableObject {
     private(set) var solo = false
     private var cpuOffset = 0.0
     private var normalMode = false
+    private var freeze = 0
+    var trail: [[Double]] = []
     private var cpuSpeed = 0.008
 
     func rk(_ i: Int) -> Int { s.normal ? -1 : s.racket[i] }
@@ -132,11 +139,11 @@ final class Game: NSObject, ObservableObject {
             }
             x += cpuOffset
         }
-        let dx = min(max(x, 0), 1) - s.p[1][0], dy = min(max(y, 0), 0.45) - s.p[1][1]
+        let dx = min(max(x, 0), 1) - s.p[1][0], dy = min(max(y, 0.03), 0.2) - s.p[1][1]
         let d = (dx * dx + dy * dy).squareRoot()
         let k = d > cpuSpeed ? cpuSpeed / d : 1
         s.p[1] = [s.p[1][0] + dx * k, s.p[1][1] + dy * k]
-        if s.started && !s.live && s.server == 1 && (!s.toss || s.vz < Double.random(in: -0.1...0.2)) { act(1, 1) }
+        if s.started && !s.live && s.server == 1 && !s.over && (!s.toss || s.vz < Double.random(in: -0.1...0.2)) { act(1, 1) }
     }
 
     func stop() {
@@ -159,7 +166,7 @@ final class Game: NSObject, ObservableObject {
     // x and y are in court coordinates (0...1)
     func move(x: Double, y: Double) {
         let cx = min(max(x, 0), 1)
-        let cy = side == 0 ? min(max(y, 0.55), 1) : min(max(y, 0), 0.45)
+        let cy = side == 0 ? min(max(y, 0.8), 0.97) : min(max(y, 0.03), 0.2)
         if !s.live && s.server == side {   // serve from behind the baseline
             let half = rightSide(side) ? min(max(cx, 0.52), 0.78) : min(max(cx, 0.22), 0.48)
             s.p[side] = [half, side == 0 ? 0.94 : 0.06]
@@ -189,20 +196,12 @@ final class Game: NSObject, ObservableObject {
             s.started = s.ready[0] && s.ready[1]
         } else if s.winner >= 0 {
             s = fresh()
-        } else if s.live {
-            if s.hitter != i && !tapped[i] {           // only the first tap counts
-                tapped[i] = true
-                tapTick[i] = tick
-            } else if s.hitter == i && tick - contact <= 5 && !s.power && !s.serving {
-                s.power = true                          // a hair late still counts
-                launch(target.0, target.1, 0.85)
-            }
-        } else if s.started && s.server == i && pause == 0 {
+        } else if s.started && !s.live && !s.over && s.server == i && pause == 0 {
             if !s.toss {
                 s.toss = true
                 s.note = 0
                 s.bz = 0.12
-                s.vz = 0.75
+                s.vz = 0.9
             } else { serve(i) }
         }
     }
@@ -220,7 +219,7 @@ final class Game: NSObject, ObservableObject {
     // tap at the top of the toss for a fast, accurate serve
     private func serve(_ i: Int) {
         let off = abs(s.vz)
-        let miss = off < 0.12 ? 0.015 : (off < 0.4 ? 0.04 : 0.11)
+        let miss = off < 0.2 ? 0.015 : (off < 0.4 ? 0.04 : 0.11)
         var tx = (rightSide(i) ? 0.35 : 0.65) + s.aim[i] * 0.17 + Double.random(in: -miss...miss)
         var depth = 0.15 + Double.random(in: -miss...miss)
         if rk(i) == 6 {   // Safety racket: always in the box
@@ -228,7 +227,8 @@ final class Game: NSObject, ObservableObject {
             tx = min(max(tx, c - 0.12), c + 0.12)
             depth = min(max(depth, 0.1), 0.2)
         }
-        s.power = off < 0.12 || rk(i) == 1
+        s.power = off < 0.2 || rk(i) == 1
+        if off < 0.2 { s.meter[i] = min(1, s.meter[i] + 0.34); popup("PERFECT SERVE", i) }
         s.toss = false
         s.serving = true
         start(i)
@@ -236,11 +236,18 @@ final class Game: NSObject, ObservableObject {
         launch(tx, i == 0 ? 0.5 - depth : 0.5 + depth, s.power ? 0.8 : 1.05)
     }
 
+    private func popup(_ t: String, _ i: Int) {
+        s.pop = t
+        s.popSide = i
+        s.popTk = tick
+    }
+
     private func start(_ i: Int) {
         s.hitter = i
         s.bounces = 0
         s.live = true
         s.zz = false
+        s.isSuper = false
         s.rally += 1
         tapped = [false, false]
         contact = tick
@@ -250,6 +257,7 @@ final class Game: NSObject, ObservableObject {
 
     private func step() {
         tick += 1
+        if s.live || s.over { trail.append([s.bx, s.by, s.bz]); if trail.count > 12 { trail.removeFirst() } } else { trail.removeAll() }
         let dt = 1.0 / 60.0
         let g = motion.deviceMotion?.gravity.x ?? 0
         s.aim[side] = min(max(g / 0.35, -1), 1) * (side == 0 ? 1 : -1)
@@ -258,19 +266,26 @@ final class Game: NSObject, ObservableObject {
             s.p[o] = [s.p[o][0] + (t[0] - s.p[o][0]) * 0.4, s.p[o][1] + (t[1] - s.p[o][1]) * 0.4]
         }
         if !isHost {
-            if s.live { predict(dt) }
+            if s.live || s.over { predict(s.over ? dt * 0.35 : dt) }
             if s.toss { s.vz -= 1.6 * dt; s.bz += s.vz * dt }
             if tick % 2 == 0 { send(Msg(pos: [s.p[1][0], s.p[1][1], s.aim[1]]), .unreliable) }
             return
         }
+        s.tk = tick
+        if s.shake > 0 { s.shake -= 1 }
         guard s.winner < 0 else { broadcast(); return }
+        if freeze > 0 { freeze -= 1; broadcast(); return }   // hit-stop
         if solo { cpu() }
         if pause > 0 { pause -= 1 }
         for i in 0...1 {
             still[i] = abs(s.p[i][0] - last[i][0]) + abs(s.p[i][1] - last[i][1]) < 0.006 ? still[i] + 1 : 0
             last[i] = s.p[i]
         }
-        if !s.live {
+        if s.over {
+            predictMove(dt * 0.35)   // let the ball finish its flight in slow motion
+            if s.bz < 0 { s.bz = 0; s.vz = abs(s.vz) * 0.5 }
+            if pause == 0 { s.over = false }
+        } else if !s.live {
             let i = s.server
             let x = s.p[i][0]
             s.p[i] = [rightSide(i) ? min(max(x, 0.52), 0.78) : min(max(x, 0.22), 0.48), i == 0 ? 0.94 : 0.06]
@@ -288,6 +303,7 @@ final class Game: NSObject, ObservableObject {
                 s.vz = -s.vz * 0.7
                 s.bounces += 1
                 s.ax = 0
+                if s.bounces == 1 { s.mx = s.bx; s.my = s.by }
                 if s.bounces == 1 {
                     let up = s.hitter == 0
                     let inY = up ? (s.by >= 0.08 && s.by < 0.5) : (s.by > 0.5 && s.by <= 0.92)
@@ -327,27 +343,43 @@ final class Game: NSObject, ObservableObject {
         let i = 1 - s.hitter
         guard s.live, s.bz < 0.45, !(s.serving && s.bounces == 0) else { return }
         let past = i == 0 ? s.by - s.p[i][1] : s.p[i][1] - s.by
+        let reach = rk(i) == 8 ? 0.18 : 0.11
+        let u = reach / 0.11
         let dx = abs(s.bx - s.p[i][0])
-        let near = dx < (rk(i) == 8 ? 0.18 : 0.11)
-        let save = false
-        guard past > -0.012 && past < 0.05 && (near || save) else { return }
-        if save { s.saves[i] -= 1 }
-        let perfect = tapped[i] && tick - tapTick[i] <= 9       // about 150 ms
-        let set = dx < 0.03 && still[i] >= 15                    // there early, dead centre
-        let stretched = dx > 0.08
-        s.power = perfect || set || rk(i) == 1
+        let lunge = dx >= reach && dx < reach + 0.08            // diving save
+        guard past > -0.012 && past < 0.05 && (dx < reach || lunge) else { return }
+        // positioning is the skill: be there early and dead centre
+        let perfect = dx < 0.03 && still[i] >= 12 && !lunge
+        let weak = dx >= 0.07 * u || lunge
+        let power = (perfect || rk(i) == 1) && !lunge
+        let superShot = s.meter[i] >= 1 && !lunge
+        let gain = perfect ? 0.34 : (weak ? 0 : 0.1)
+        s.meter[i] = superShot ? 0 : min(1, s.meter[i] + gain)
+        var text = weak ? "STRETCH" : "GOOD"
+        if perfect { text = "PERFECT!" }
+        if lunge { text = "DIVE!" }
+        if superShot { text = "SUPER!" }
+        popup(text, i)
+        s.power = power || superShot
+        s.streak = s.power ? s.streak + 1 : 0
         s.serving = false
         start(i)
-        let k = rk(i)
-        let miss = stretched ? 0.11 : 0.02
+        s.isSuper = superShot
+        let k = superShot ? -1 : rk(i)
+        let miss = lunge ? 0.12 : (weak ? 0.08 : 0.02)
         var tx = 0.5 + s.aim[i] * 0.36 + Double.random(in: -miss...miss)
-        var depth = Double.random(in: 0.22...0.36) + (stretched ? Double.random(in: -0.05...0.1) : 0)
+        var depth = weak ? Double.random(in: 0.12...0.2) : Double.random(in: 0.22...0.36)
         if k == 6 { tx = min(max(tx, 0.25), 0.75); depth = min(depth, 0.38) }   // Safety
-        var t = max(0.95, 1.35 - Double(s.rally) * 0.025)
-        if s.power { t *= 0.72 }
+        // rallies get faster and faster, power-shot streaks get vicious
+        var t = 1.2 * pow(0.93, Double(s.rally))
+        if weak { t *= 1.15 }
+        if s.power { t *= max(0.5, 0.78 - 0.05 * Double(s.streak)) }
+        t = max(t, 0.42)
+        if superShot { tx = s.p[1 - i][0] < 0.5 ? 0.76 : 0.24; depth = 0.3; t = 0.5 }
         s.ax = k == 2 ? (tx > 0.5 ? -1.1 : 1.1) : 0
         if k == 4 { s.zz = true; s.ax = Bool.random() ? 1.8 : -1.8 }
         launch(tx, i == 0 ? 0.5 - depth : 0.5 + depth, t)
+        if s.power { freeze = superShot ? 6 : 3; s.shake = superShot ? 14 : 6 }
     }
 
     private func broadcast() {
@@ -368,7 +400,8 @@ final class Game: NSObject, ObservableObject {
             s.ax = 0
             s.note = 1
             s.scorer = -1
-            pause = 40
+            pause = 80
+            s.over = true
         }
     }
 
@@ -379,8 +412,12 @@ final class Game: NSObject, ObservableObject {
         s.rally = 0
         s.scorer = w
         s.note = note
-        pause = 50
+        pause = 100
+        s.over = true
+        s.streak = 0
         s.points[w] += 1
+        s.meter[1 - w] = min(1, s.meter[1 - w] + 0.2)   // comeback charge
+        s.shake = 8
         s.server = (s.points[0] + s.points[1]) / 2 % 2
         if s.points[w] == 5 { s.winner = w }
     }
@@ -480,22 +517,25 @@ func drawRacket(_ c: GraphicsContext, _ k: Int, _ p: CGPoint) {
 }
 
 // (name, wins needed); the first character of each hat is what gets drawn
-let hats: [(String, Int)] = [("  No hat", 0), ("🧢 Cap", 1), ("🎀 Bow", 2), ("🎩 Top hat", 4), ("👑 Crown", 8)]
+let hats: [(String, Int)] = [("  No hat", 0), ("🧢 Cap", 0), ("🎀 Bow", 0), ("🎩 Top hat", 0), ("👑 Crown", 0), ("😎 Shades", 0), ("🤠 Cowboy", 0), ("🎧 Headphones", 0)]
 let courts: [(name: String, need: Int, color: Int)] = [
-    ("Clay", 0, 0xC65D3B), ("Grass", 3, 0x4C8C4A), ("Hard court", 6, 0x2F6DB0), ("Midnight", 10, 0x171A3A)]
+    ("Clay", 0, 0xC65D3B), ("Grass", 0, 0x4C8C4A), ("Hard court", 0, 0x2F6DB0), ("Midnight", 0, 0x171A3A), ("Sunset", 0, 0xD1495B), ("Ice", 0, 0x7FB7D9)]
 let balls: [(name: String, need: Int, color: Int)] = [
-    ("Classic", 0, 0xE4F26A), ("Bubblegum", 3, 0xFF8AC4), ("Snowball", 5, 0xFFFFFF), ("Gold", 12, 0xFFD24A)]
+    ("Classic", 0, 0xE4F26A), ("Bubblegum", 0, 0xFF8AC4), ("Snowball", 0, 0xFFFFFF), ("Gold", 0, 0xFFD24A), ("Neon", 0, 0x7DF9FF), ("Ember", 0, 0xFF7A1A)]
 
 struct TapPad: View {
+    let label: String
     let action: () -> Void
     @State private var down = false
     var body: some View {
-        Text("TAP").font(serif(24)).foregroundColor(night)
+        Text(label.isEmpty ? " " : label).font(serif(24)).foregroundColor(night)
             .frame(maxWidth: .infinity).frame(height: 64)
             .background(RoundedRectangle(cornerRadius: 18).fill(down ? lime : sun))
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in if !down { down = true; action() } }
                 .onEnded { _ in down = false })
+            .opacity(label.isEmpty ? 0 : 1)
+            .allowsHitTesting(!label.isEmpty)
     }
 }
 
@@ -517,6 +557,8 @@ struct ContentView: View {
     @StateObject private var g = Game()
     @State private var dragStart: [Double]? = nil
     @AppStorage("wins") private var wins = 0
+    @AppStorage("unlocked") private var unlocked = ""
+    @State private var reward = ""
     @AppStorage("hat") private var hat = 0
     @AppStorage("courtSkin") private var courtSkin = 0
     @AppStorage("ballSkin") private var ballSkin = 0
@@ -533,8 +575,18 @@ struct ContentView: View {
         }
         .foregroundColor(cream)
         .preferredColorScheme(.dark)
+        .onChange(of: g.s.popTk) { _ in
+            let big = g.s.pop.hasPrefix("PERFECT") || g.s.pop == "SUPER!"
+            UIImpactFeedbackGenerator(style: big ? .heavy : .light).impactOccurred()
+        }
+        .onChange(of: g.s.points) { _ in
+            UINotificationFeedbackGenerator().notificationOccurred(g.s.scorer == g.side ? .success : .warning)
+        }
         .onChange(of: g.connected) { on in if on { g.wear(hat) } }
-        .onChange(of: g.s.winner) { w in if w == g.side { wins += 1 } }
+        .onChange(of: g.s.winner) { w in
+            reward = ""
+            if w == g.side { wins += 1; reward = grant() }
+        }
         .sheet(isPresented: $locker) { lockerView }
         .sheet(isPresented: $help) { helpView }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
@@ -547,14 +599,37 @@ struct ContentView: View {
         }
     }
 
+    var allItems: [String] {
+        (1..<hats.count).map { "h\($0)" } + (1..<courts.count).map { "c\($0)" } + (1..<balls.count).map { "b\($0)" }
+    }
+
+    func owned(_ token: String) -> Bool { unlocked.split(separator: ",").contains(Substring(token)) }
+
+    func itemName(_ t: String) -> String {
+        let n = Int(t.dropFirst()) ?? 0
+        switch t.first {
+        case "h": return String(hats[n].0.dropFirst(2))
+        case "c": return courts[n].name + " court"
+        default: return balls[n].name + " ball"
+        }
+    }
+
+    // every win drops one random cosmetic you don't own yet
+    func grant() -> String {
+        guard let t = allItems.filter({ !owned($0) }).randomElement() else { return "" }
+        unlocked += (unlocked.isEmpty ? "" : ",") + t
+        return itemName(t)
+    }
+
     var lockerView: some View {
         ScrollView {
             VStack(spacing: 18) {
                 Text("Locker").font(serif(34))
-                Text("Wins: \(wins)   Best rally: \(bestRally)").foregroundColor(sun)
-                shelf("Hats", hats, $hat)
-                shelf("Courts", courts.map { ($0.name, $0.need) }, $courtSkin)
-                shelf("Balls", balls.map { ($0.name, $0.need) }, $ballSkin)
+                Text("Wins: \(wins)   Best rally: \(bestRally)   Unlocked: \(unlocked.split(separator: ",").count)/\(allItems.count)")
+                Text("Win a match to unlock a random item").font(.footnote).foregroundColor(sun)
+                shelf("Hats", "h", hats.map { $0.0 }, $hat)
+                shelf("Courts", "c", courts.map { $0.name }, $courtSkin)
+                shelf("Balls", "b", balls.map { $0.name }, $ballSkin)
                 Button("Done") { locker = false }.buttonStyle(Pill(fill: sun))
             }
             .padding(24)
@@ -563,21 +638,21 @@ struct ContentView: View {
         .foregroundColor(cream)
     }
 
-    func shelf(_ title: String, _ items: [(String, Int)], _ pick: Binding<Int>) -> some View {
+    func shelf(_ title: String, _ kind: String, _ names: [String], _ pick: Binding<Int>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(serif(20))
-            ForEach(items.indices, id: \.self) { i in
-                let open = wins >= items[i].1
+            ForEach(names.indices, id: \.self) { i in
+                let open = i == 0 || owned("\(kind)\(i)")
                 Button { pick.wrappedValue = i } label: {
                     HStack {
-                        Text(items[i].0)
+                        Text(open ? names[i] : "🔒 ???")
                         Spacer()
-                        Text(!open ? "🔒 \(items[i].1) wins" : (pick.wrappedValue == i ? "✓" : ""))
+                        Text(pick.wrappedValue == i ? "✓" : "")
                     }
                     .padding(12)
                     .background(RoundedRectangle(cornerRadius: 10).stroke(pick.wrappedValue == i ? sun : cream.opacity(0.25)))
                 }
-                .disabled(!open).opacity(open ? 1 : 0.5)
+                .disabled(!open).opacity(open ? 1 : 0.45)
             }
         }
     }
@@ -586,7 +661,8 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("How to play").font(serif(32))
             Text("Drag to move. Tilt your phone to aim. The ball is hit automatically when it reaches you.")
-            Text("Tap the TAP button just as the ball arrives for a power shot. Being set early and dead centre also gives one.")
+            Text("Shots are hit for you. Position is the skill: get there early and stand dead centre for a PERFECT power shot. Reaching far out gives a weak STRETCH shot. You stay near the baseline, and rallies get faster and faster. Chain power shots for a fire streak.")
+            Text("Perfect hits and lost points fill your SUPER bar. When it is full, your next hit is an unstoppable corner shot.")
             Text("Serve: tap to toss, tap again at the top. Hit diagonally into the box. Two faults lose the point.")
             Text("First to 5 points wins, and the serve changes every two points.")
             Text("Wild mode: roll a random racket with its own power. Normal mode: everyone plays with the same racket.")
@@ -637,10 +713,19 @@ struct ContentView: View {
         }
     }
 
+    var padLabel: String {
+        let s = g.s
+        if s.winner >= 0 { return "PLAY AGAIN" }
+        if s.started && !s.live && !s.over && s.server == g.side { return s.toss ? "HIT!" : "TOSS" }
+        return ""
+    }
+
     var banner: String {
         let s = g.s
         if !s.started { return "Pick your racket" }
-        if s.winner >= 0 { return s.winner == g.side ? "You win! Tap to replay" : "They win. Tap to replay" }
+        if s.winner >= 0 { return s.winner == g.side ? "You win!" + (reward.isEmpty ? "" : " 🎁 " + reward) : "They win" }
+        if s.live && s.isSuper { return "SUPER SHOT!" }
+        if s.live && s.streak >= 2 { return "🔥 x\(s.streak) power streak" }
         if s.live { return s.power ? "Power shot!" : (s.rally >= 4 ? "Rally \(s.rally)" : "") }
         if s.note == 1 { return "Fault. Second serve" }
         let calls = ["", "", "Double fault! ", "Out! "]
@@ -648,14 +733,35 @@ struct ContentView: View {
         return call + (s.server == g.side ? (s.toss ? "Tap at the top!" : "Tap to toss") : "")
     }
 
+    func bar(_ i: Int, _ color: Color) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(cream.opacity(0.15))
+                Capsule().fill(g.s.meter[i] >= 1 ? lime : color)
+                    .frame(width: geo.size.width * CGFloat(g.s.meter[i]))
+            }
+        }
+        .frame(height: 7)
+    }
+
+    var meters: some View {
+        HStack(spacing: 12) {
+            bar(g.side, sun)
+            Text(g.s.meter[g.side] >= 1 ? "SUPER READY" : "SUPER").font(.system(size: 10, weight: .heavy)).tracking(1.5)
+                .foregroundColor(g.s.meter[g.side] >= 1 ? lime : cream.opacity(0.6))
+            bar(1 - g.side, teal)
+        }
+    }
+
     var match: some View {
         VStack(spacing: 8) {
             board("You · " + rackets[g.s.racket[g.side]].name, g.side, sun)
             board((g.solo ? "CPU · " : "Them · ") + rackets[g.s.racket[1 - g.side]].name, 1 - g.side, teal)
+            meters
             court
-            TapPad { g.tap() }
+            TapPad(label: padLabel) { g.tap() }
             HStack {
-                Text(banner).font(serif(19))
+                Text(banner).font(serif(19)).lineLimit(1).minimumScaleFactor(0.6)
                 Spacer()
                 Button("Leave") { g.stop() }.font(.footnote.bold()).foregroundColor(sun)
             }
@@ -697,76 +803,135 @@ struct ContentView: View {
             let w = geo.size.width, h = geo.size.height
             let flip = g.side == 1
             let s = g.s, me = g.side
-            Canvas { c, _ in
-                func pt(_ x: Double, _ y: Double) -> CGPoint {
-                    CGPoint(x: (flip ? 1 - x : x) * w, y: (flip ? 1 - y : y) * h)
+            Canvas { c0, _ in
+                var c = c0
+                if s.shake > 0 {
+                    c.translateBy(x: Double.random(in: -1...1) * Double(s.shake) * 0.7, y: Double.random(in: -1...1) * Double(s.shake) * 0.7)
                 }
-                func dot(_ p: CGPoint, _ r: CGFloat) -> Path {
-                    Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+                // perspective: far end is small and high, near end is big and low
+                func sc(_ y: Double) -> CGFloat { CGFloat(0.55 + 0.45 * (flip ? 1 - y : y)) }
+                func P(_ x: Double, _ y: Double, _ z: Double = 0) -> CGPoint {
+                    let v = flip ? 1 - y : y
+                    let px = (flip ? 1 - x : x) - 0.5
+                    return CGPoint(x: w / 2 + CGFloat(px) * w * sc(y),
+                                   y: h * CGFloat(0.1 + 0.86 * pow(v, 1.35)) - CGFloat(z) * 80 * sc(y))
                 }
-                func line(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, _ width: CGFloat) {
+                func oval(_ p: CGPoint, _ rx: CGFloat, _ ry: CGFloat) -> Path {
+                    Path(ellipseIn: CGRect(x: p.x - rx, y: p.y - ry, width: rx * 2, height: ry * 2))
+                }
+                func poly(_ q: [CGPoint]) -> Path {
                     var p = Path()
-                    p.move(to: pt(x1, y1))
-                    p.addLine(to: pt(x2, y2))
-                    c.stroke(p, with: .color(cream), lineWidth: width)
+                    p.move(to: q[0])
+                    for x in q.dropFirst() { p.addLine(to: x) }
+                    p.closeSubpath()
+                    return p
                 }
-                let area = CGRect(x: w * 0.1, y: h * 0.08, width: w * 0.8, height: h * 0.84)
-                c.fill(Path(area), with: .color(rgb(courts[courtSkin].color)))
-                c.stroke(Path(area), with: .color(cream), lineWidth: 3)
-                line(0.2, 0.08, 0.2, 0.92, 3)
-                line(0.8, 0.08, 0.8, 0.92, 3)
-                line(0.2, 0.29, 0.8, 0.29, 2)
-                line(0.2, 0.71, 0.8, 0.71, 2)
-                line(0.5, 0.29, 0.5, 0.71, 2)
-                line(0.04, 0.5, 0.96, 0.5, 6)
-                // where the ball will land
-                // Ghost: the receiver loses sight of the ball near the net
-                let hidden = s.live && g.rk(s.hitter) == 3 && s.hitter != me && s.by > 0.3 && s.by < 0.7
-                if s.live && s.bounces == 0 && !hidden {
-                    let t = (s.vz + (s.vz * s.vz + 3.2 * max(s.bz, 0)).squareRoot()) / 1.6
-                    let spot = pt(s.lx, s.ly)
-                    c.fill(dot(spot, CGFloat(max(6, 15 - t * 7))), with: .color(night.opacity(0.55)))
-                    c.stroke(dot(spot, 16), with: .color(lime), style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                func ln(_ a: (Double, Double), _ b: (Double, Double), _ wd: CGFloat) {
+                    var p = Path()
+                    p.move(to: P(a.0, a.1))
+                    p.addLine(to: P(b.0, b.1))
+                    c.stroke(p, with: .color(cream), lineWidth: wd)
                 }
-                for i in 0...1 {
-                    let p = pt(s.p[i][0], s.p[i][1])
-                    let reach = CGRect(x: p.x - w * (g.rk(i) == 8 ? 0.18 : 0.11), y: p.y - 7, width: w * (g.rk(i) == 8 ? 0.36 : 0.22), height: 14)
-                    c.fill(Path(roundedRect: reach, cornerRadius: 7), with: .color(cream.opacity(0.35)))
-                    drawRacket(c, g.rk(i), CGPoint(x: p.x + 24, y: p.y - 6))
-                    c.fill(dot(p, 19), with: .color(i == me ? sun : teal))
-                    c.stroke(dot(p, 19), with: .color(night), lineWidth: 3)
-                    c.draw(Text(hats[s.hat[i]].0.prefix(2).trimmingCharacters(in: .whitespaces)).font(.system(size: 24)), at: CGPoint(x: p.x, y: p.y - 18))
+                // backdrop: the striped sun
+                let sunC = CGPoint(x: w / 2, y: h * 0.17)
+                c.fill(oval(sunC, w * 0.3, w * 0.3), with: .color(sun.opacity(0.9)))
+                for n in 0..<4 {
+                    c.fill(Path(CGRect(x: 0, y: sunC.y + w * 0.05 + CGFloat(n) * w * 0.06, width: w, height: CGFloat(3 + n * 3))), with: .color(night))
                 }
-                // your tilt aim
-                var arrow = Path()
-                arrow.move(to: pt(s.p[me][0], s.p[me][1]))
-                arrow.addLine(to: pt(s.p[me][0] + s.aim[me] * 0.15, s.p[me][1] + (me == 0 ? -0.09 : 0.09)))
-                c.stroke(arrow, with: .color(sun), style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [2, 6]))
-                let k = g.rk(me)
-                if k == 9 {   // Scope: exact landing spot of your shot
+                let tone = rgb(courts[courtSkin].color)
+                c.fill(poly([P(-0.1, 0.0), P(1.1, 0.0), P(1.1, 1.0), P(-0.1, 1.0)]), with: .color(tone.opacity(0.45)))
+                c.fill(poly([P(0.1, 0.08), P(0.9, 0.08), P(0.9, 0.92), P(0.1, 0.92)]), with: .color(tone))
+                ln((0.1, 0.08), (0.9, 0.08), 3); ln((0.1, 0.92), (0.9, 0.92), 3)
+                ln((0.1, 0.08), (0.1, 0.92), 2); ln((0.9, 0.08), (0.9, 0.92), 2)
+                ln((0.2, 0.08), (0.2, 0.92), 3); ln((0.8, 0.08), (0.8, 0.92), 3)
+                ln((0.2, 0.29), (0.8, 0.29), 2); ln((0.2, 0.71), (0.8, 0.71), 2)
+                ln((0.5, 0.29), (0.5, 0.71), 2)
+
+                func figure(_ i: Int) {
+                    let p = P(s.p[i][0], s.p[i][1]), k = sc(s.p[i][1])
+                    let rx = CGFloat(g.rk(i) == 8 ? 0.18 : 0.11) * w * k
+                    c.fill(oval(p, rx, 5 * k), with: .color(cream.opacity(0.18)))
+                    c.fill(oval(p, 15 * k, 4 * k), with: .color(night.opacity(0.45)))
+                    c.fill(Path(roundedRect: CGRect(x: p.x - 10 * k, y: p.y - 38 * k, width: 20 * k, height: 34 * k), cornerRadius: 8 * k), with: .color(i == me ? sun : teal))
+                    c.fill(oval(CGPoint(x: p.x, y: p.y - 46 * k), 9 * k, 9 * k), with: .color(cream))
+                    if s.hat[i] > 0, let e = hats[s.hat[i]].0.first {
+                        c.draw(Text(String(e)).font(.system(size: 22 * k)), at: CGPoint(x: p.x, y: p.y - 58 * k))
+                    }
+                    var rc = c
+                    rc.translateBy(x: p.x + 24 * k, y: p.y - 24 * k)
+                    rc.scaleBy(x: k, y: k)
+                    drawRacket(rc, g.rk(i), .zero)
+                }
+                figure(1 - me)
+                // net
+                let nl = P(0.04, 0.5), nr = P(0.96, 0.5), nlt = P(0.04, 0.5, 0.11), nrt = P(0.96, 0.5, 0.11)
+                c.fill(poly([nl, nr, nrt, nlt]), with: .color(night.opacity(0.5)))
+                var top = Path(); top.move(to: nlt); top.addLine(to: nrt)
+                c.stroke(top, with: .color(cream), lineWidth: 3)
+                figure(me)
+
+                // your aim: green is safe, orange is close to the line, red is out
+                let mine = s.started && s.winner < 0 && !s.over && ((s.live && s.hitter != me) || (!s.live && s.server == me))
+                if mine {
                     var lx = 0.5 + s.aim[me] * 0.36, ly = me == 0 ? 0.21 : 0.79
-                    var good = lx >= 0.2 && lx <= 0.8
-                    if !s.live && s.server == me {
+                    var edge = 0.3 - abs(lx - 0.5)
+                    if !s.live {
                         let cx = g.rightSide(me) ? 0.35 : 0.65
                         lx = cx + s.aim[me] * 0.17
                         ly = me == 0 ? 0.35 : 0.65
-                        good = abs(lx - cx) <= 0.15
+                        edge = 0.15 - abs(lx - cx)
                     }
-                    c.stroke(dot(pt(lx, ly), 13), with: .color(good ? rgb(0x6FE08A) : rgb(0xFF3B30)), lineWidth: 3)
-                    line(lx - 0.04, ly, lx + 0.04, ly, 2)
+                    let col = edge > 0.06 ? rgb(0x6FE08A) : (edge > 0 ? rgb(0xFFA62B) : rgb(0xFF3B30))
+                    let a = P(s.p[me][0], s.p[me][1], 0.15), b = P(lx, ly)
+                    var aim = Path()
+                    aim.move(to: a)
+                    aim.addLine(to: CGPoint(x: a.x + (b.x - a.x) * 0.5, y: a.y + (b.y - a.y) * 0.5))
+                    c.stroke(aim, with: .color(col), style: StrokeStyle(lineWidth: 4, lineCap: .round, dash: [2, 7]))
+                    if g.rk(me) == 9 { c.stroke(oval(b, 16 * sc(ly), 8 * sc(ly)), with: .color(col), lineWidth: 3) }   // Scope
                 }
-                if k == 7 && s.live && s.hitter == me {   // Psychic: their next shot
-                    let ox = 0.5 + s.aim[1 - me] * 0.36, oy = me == 0 ? 0.79 : 0.21
-                    c.stroke(dot(pt(ox, oy), 15), with: .color(rgb(0xC48BFF)), style: StrokeStyle(lineWidth: 3, dash: [3, 4]))
+                if g.rk(me) == 7 && s.live && s.hitter == me {   // Psychic: their next shot
+                    let o = P(0.5 + s.aim[1 - me] * 0.36, me == 0 ? 0.79 : 0.21)
+                    c.stroke(oval(o, 18, 9), with: .color(rgb(0xC48BFF)), style: StrokeStyle(lineWidth: 3, dash: [3, 4]))
                 }
-                let ground = pt(s.bx, s.by)
+                // first-bounce shadow
+                let hidden = s.live && g.rk(s.hitter) == 3 && s.hitter != me && s.by > 0.3 && s.by < 0.7
+                if s.live && s.bounces == 0 && !hidden {
+                    let t = (s.vz + (s.vz * s.vz + 3.2 * max(s.bz, 0)).squareRoot()) / 1.6
+                    let spot = P(s.lx, s.ly), k = sc(s.ly)
+                    let r = CGFloat(max(6, 16 - t * 8)) * k
+                    c.fill(oval(spot, r * 1.6, r * 0.8), with: .color(night.opacity(0.55)))
+                    c.stroke(oval(spot, r * 2.2, r * 1.1), with: .color(lime), style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                }
+                if s.over {   // where it landed, and the call
+                    c.stroke(oval(P(s.mx, s.my), 14 * sc(s.my), 7 * sc(s.my)), with: .color(rgb(0xFF3B30)), lineWidth: 3)
+                    let call = ["", "FAULT", "DOUBLE FAULT", "OUT!"][s.note]
+                    if !call.isEmpty { c.draw(Text(call).font(serif(44)).foregroundColor(rgb(0xFF3B30)), at: CGPoint(x: w / 2, y: h * 0.42)) }
+                }
+                // ball
+                let age = s.tk - s.popTk
+                if !s.pop.isEmpty && age >= 0 && age < 50 {
+                    let q = P(s.p[s.popSide][0], s.p[s.popSide][1]), k = sc(s.p[s.popSide][1])
+                    let hot = s.pop.hasPrefix("PERFECT") || s.pop == "SUPER!"
+                    c.draw(Text(s.pop).font(serif(22)).foregroundColor(hot ? sun : cream), at: CGPoint(x: q.x, y: q.y - 80 * k - CGFloat(age) * 0.7))
+                }
                 if hidden { return }
-                c.fill(dot(ground, 6), with: .color(night.opacity(0.4)))
-                let z = CGFloat(max(s.bz, 0))
-                c.fill(dot(CGPoint(x: ground.x, y: ground.y - z * 60), 8 + z * 9), with: .color(s.live && s.power ? rgb(0xFF3B30) : rgb(balls[ballSkin].color)))
+                for (n, q) in g.trail.enumerated() {
+                    let a = Double(n) / 12
+                    let col = s.isSuper ? rgb(0xFF7A1A) : (s.power ? rgb(0xFF3B30) : rgb(balls[ballSkin].color))
+                    c.fill(oval(P(q[0], q[1], q[2]), CGFloat(2 + a * 5) * sc(q[1]), CGFloat(2 + a * 5) * sc(q[1])), with: .color(col.opacity(a * 0.5)))
+                }
+                let k = sc(s.by), gp = P(s.bx, s.by), bp = P(s.bx, s.by, max(s.bz, 0))
+                c.fill(oval(gp, 8 * k, 3.5 * k), with: .color(night.opacity(0.45)))
+                let col = s.live && s.isSuper ? rgb(0xFF7A1A) : (s.live && s.power ? rgb(0xFF3B30) : rgb(balls[ballSkin].color))
+                c.fill(oval(bp, 8 * k, 8 * k), with: .color(col))
+                if s.toss {   // serve timing: the ring goes green at the top of the toss
+                    let now = abs(s.vz) < 0.2
+                    c.stroke(oval(bp, 18 * k, 18 * k), with: .color(now ? lime : cream.opacity(0.5)), lineWidth: now ? 5 : 2)
+                    if now { c.draw(Text("NOW!").font(serif(24)).foregroundColor(lime), at: CGPoint(x: bp.x, y: bp.y - 34 * k)) }
+                }
             }
-            .overlay { if !s.started { rollCard } }
             .contentShape(Rectangle())
+            .overlay { if !s.started { rollCard } }
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { v in
                     let start = dragStart ?? g.s.p[me]
@@ -774,11 +939,9 @@ struct ContentView: View {
                     let gain = g.rk(me) == 5 ? 2.1 : 1.4
                     let sign: Double = flip ? -1 : 1
                     g.move(x: start[0] + sign * Double(v.translation.width / w) * gain,
-                           y: start[1] + sign * Double(v.translation.height / h) * gain)
+                           y: start[1] + sign * Double(v.translation.height / h) * 0.6)
                 }
-                .onEnded { _ in
-                    dragStart = nil
-                })
+                .onEnded { _ in dragStart = nil })
         }
     }
 }
