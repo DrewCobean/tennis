@@ -555,7 +555,7 @@ func drawRacket(_ c: GraphicsContext, _ k: Int, _ p: CGPoint) {
 }
 
 // (name, wins needed); the first character of each hat is what gets drawn
-let hats: [(String, Int)] = [("  No hat", 0), ("🧢 Cap", 0), ("🎀 Bow", 0), ("🎩 Top hat", 0), ("👑 Crown", 0), ("😎 Shades", 0), ("🤠 Cowboy", 0), ("🎧 Headphones", 0)]
+let hats: [(String, Int)] = [("  No hat", 0), ("🧢 Cap", 0), ("🎀 Bow", 0), ("🎩 Top hat", 0), ("👑 Crown", 0), ("🕶 Shades", 0), ("👒 Sun hat", 0), ("🎧 Headphones", 0)]
 let courts: [(name: String, need: Int, color: Int)] = [
     ("Clay", 0, 0xC65D3B), ("Grass", 0, 0x4C8C4A), ("Hard court", 0, 0x2F6DB0), ("Midnight", 0, 0x171A3A), ("Sunset", 0, 0xD1495B), ("Ice", 0, 0x7FB7D9)]
 let balls: [(name: String, need: Int, color: Int)] = [
@@ -719,12 +719,12 @@ struct ContentView: View {
     var menu: some View {
         ScrollView {
             VStack(spacing: 16) {
-                Image("backdrop").resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 16)).padding(.horizontal, 16)
+                art("backdrop").resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 16)).padding(.horizontal, 16)
                 HStack(spacing: 60) {
-                    Image("front_swing").resizable().scaledToFit()
-                    Image("back_swing").resizable().scaledToFit().scaleEffect(x: -1, y: 1)
+                    art("front_swing").resizable().scaledToFit()
+                    art("back_swing").resizable().scaledToFit().scaleEffect(x: -1, y: 1)
                 }
-                .frame(height: 100)
+                .frame(height: 80)
                 VStack(spacing: -6) {
                     Text("Last Set").font(serif(54))
                     Text("TENNIS AT ALTITUDE").font(.caption.weight(.bold)).tracking(5).foregroundColor(sun)
@@ -923,7 +923,7 @@ struct ContentView: View {
 
                 // painted stadium at sunset
                 c.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(night))
-                c.draw(Image("backdrop"), in: CGRect(x: 0, y: 0, width: w, height: h * 0.2))
+                c.draw(art("backdrop"), in: CGRect(x: 0, y: 0, width: w, height: h * 0.2))
                 // court: darker surround, mown stripes, lines
                 let tone = rgb(courts[courtSkin].color)
                 c.fill(poly([P(-0.1, 0.0), P(1.1, 0.0), P(1.1, 1.0), P(-0.1, 1.0)]), with: .color(tone))
@@ -961,7 +961,7 @@ struct ContentView: View {
                     let pose = swinging ? "swing" : (moved ? (phase == 0 ? "runa" : "runb") : "idle")
                     let lift: CGFloat = moved && phase == 0 ? 2 : 0
                     func at(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint { CGPoint(x: p.x + dx * k, y: p.y + (dy - lift) * k) }
-                    c.draw(Image((i == me ? "back_" : "front_") + pose),
+                    c.draw(art((i == me ? "back_" : "front_") + pose),
                            in: CGRect(x: p.x - 36 * k, y: p.y - (81 + lift) * k, width: 72 * k, height: 86 * k))
                     if s.hat[i] > 0, let e = hats[s.hat[i]].0.first {
                         c.draw(Text(String(e)).font(.system(size: 22 * k)), at: at(0, -74))
