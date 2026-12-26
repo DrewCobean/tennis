@@ -28,6 +28,7 @@ struct GameState: Codable {
     var zz = false, zig = 0.0
     var meter = [0.0, 0.0]
     var over = false, streak = 0
+    var hot = 0.18
     var focus = 0, owner = 0, rt = 0, best = 0
     var ox = 0.5
     var close = false
@@ -154,7 +155,6 @@ final class Game: NSObject, ObservableObject {
         let k = d > cpuSpeed ? cpuSpeed / d : 1
         s.p[1] = [s.p[1][0] + dx * k, s.p[1][1] + dy * k]
         if s.started && !s.live && s.server == 1 && !s.over && (!s.toss || s.vz < Double.random(in: -0.1...0.2)) { act(1, 1) }
-        if s.live && s.hitter == 0 && s.meter[1] >= 1 { act(1, 1) }
     }
 
     func stop() {
@@ -217,7 +217,6 @@ final class Game: NSObject, ObservableObject {
         } else if s.winner >= 0 {
             s = fresh()
         } else if s.live {
-            if s.meter[i] >= 1 && s.focus == 0 { s.focus = 240; s.owner = i; s.meter[i] = 0; popup("FOCUS!", i) }
         } else if s.started && !s.live && !s.over && s.server == i && pause == 0 {
             if !s.toss {
                 s.toss = true
@@ -286,7 +285,7 @@ final class Game: NSObject, ObservableObject {
         if s.live || s.over { trail.append([s.bx, s.by, s.bz]); if trail.count > 12 { trail.removeFirst() } } else { trail.removeAll() }
         let dt = 1.0 / 60.0
         let g = (motion.deviceMotion?.gravity.x ?? 0) - zero
-        s.aim[side] = min(max(g / 0.25, -1), 1) * (side == 0 ? 1 : -1)
+        s.aim[side] = s.aim[side] * 0.75 + 0.25 * min(max(g / 0.25, -1), 1) * (side == 0 ? 1 : -1)
         advance(dt)
         if let t = remote {
             let o = 1 - side
@@ -335,12 +334,12 @@ final class Game: NSObject, ObservableObject {
                 if s.bounces == 1 { s.mx = s.bx; s.my = s.by }
                 if s.bounces == 1 {
                     let up = s.hitter == 0
-                    let inY = up ? (s.by >= 0.08 && s.by < 0.5) : (s.by > 0.5 && s.by <= 0.92)
+                    let inY = up ? (s.by >= 0.063 && s.by < 0.5) : (s.by > 0.5 && s.by <= 0.937)
                     if s.serving {
-                        let inBox = rightSide(s.hitter) ? (s.bx >= 0.1 && s.bx <= 0.5) : (s.bx >= 0.5 && s.bx <= 0.9)
-                        if !(inBox && inY && abs(s.by - 0.5) <= 0.21) { fault() }
+                        let inBox = rightSide(s.hitter) ? (s.bx >= 0.083 && s.bx <= 0.517) : (s.bx >= 0.483 && s.bx <= 0.917)
+                        if !(inBox && inY && abs(s.by - 0.5) <= 0.227) { fault() }
                         else { s.faults = 0 }
-                    } else if !(inY && s.bx >= 0.1 && s.bx <= 0.9) { point(to: 1 - s.hitter, note: 3) }
+                    } else if !(inY && s.bx >= 0.083 && s.bx <= 0.917) { point(to: 1 - s.hitter, note: 3) }
                 } else { point(to: s.hitter) }
             } else if s.by < -0.1 || s.by > 1.1 {
                 if s.bounces > 0 { point(to: s.hitter) }
@@ -408,10 +407,21 @@ final class Game: NSObject, ObservableObject {
         if s.power { t *= max(0.5, 0.78 - 0.05 * Double(s.streak)) }
         t *= 1.06 - 0.14 * min(abs(s.aim[i]), 1)   // wide shots are faster, down the middle is slower
         t = max(t, 0.5)
+        if abs(tx - s.hot) < 0.08 && !lunge {   // hit the gold lane: fireball
+            t = max(0.42, t * 0.7)
+            s.power = true
+            s.isSuper = true
+            popup("BULLSEYE!", i)
+            moveLane()
+        }
         s.ax = k == 2 ? (tx > 0.5 ? -1.1 : 1.1) : 0
         if k == 4 { s.zz = true; s.ax = Bool.random() ? 1.8 : -1.8 }
         launch(tx, i == 0 ? 0.5 - depth : 0.5 + depth, t)
         if s.power { freeze = focused ? 6 : 3; s.shake = focused ? 12 : 6 }
+    }
+
+    private func moveLane() {
+        s.hot = [0.18, 0.34, 0.66, 0.82].filter { abs($0 - s.hot) > 0.2 }.randomElement() ?? 0.5
     }
 
     private func broadcast() {
@@ -446,11 +456,12 @@ final class Game: NSObject, ObservableObject {
         s.note = note
         s.over = true
         s.streak = 0
+        moveLane()
         s.focus = 0
         if note == 3 { s.outs[1 - w] += 1 }
         if s.serving && w == s.hitter { s.aces[w] += 1 }
         let yEdge = s.hitter == 0 ? s.my - 0.08 : 0.92 - s.my
-        let margin = min(s.mx - 0.1, 0.9 - s.mx, yEdge)
+        let margin = min(s.mx - 0.1, 0.9 - s.mx, yEdge) + 0.017   // ball radius + line
         s.close = s.bounces > 0 && note != 2 && abs(margin) < 0.035 && (note == 3) == (margin < 0)
         pause = s.close ? 220 : 100
         s.points[w] += 1
@@ -535,26 +546,15 @@ let rackets: [(name: String, power: String, icon: String)] = [
     ("Lightning Racket", "Your shots zig-zag through the air", "⚡"),
     ("Ultralight", "You move much faster", "🦋"),
     ("Safety Racket", "Your shots never go out", "🛟"),
-    ("Mirage Racket", "Your opponent sees two balls. Only one is real", "🎭"),
+    ("Mirage Racket", "A decoy ball appears until it crosses the net", "🎭"),
     ("Long Racket", "Much longer reach", "🥖"),
     ("Scope Racket", "See exactly where your shot will land", "🔭")
 ]
 
 func drawRacket(_ c: GraphicsContext, _ k: Int, _ p: CGPoint) {
-    if k < 0 {   // standard racket
-        var f = Path(ellipseIn: CGRect(x: p.x - 11, y: p.y - 16, width: 22, height: 30))
-        f.move(to: CGPoint(x: p.x - 9, y: p.y + 24)); f.addLine(to: CGPoint(x: p.x, y: p.y + 14))
-        c.stroke(f, with: .color(cream), lineWidth: 3)
-        return
-    }
-    var grip = Path()
-    grip.move(to: CGPoint(x: p.x - 9, y: p.y + 24))
-    grip.addLine(to: CGPoint(x: p.x, y: p.y + 6))
-    c.stroke(grip, with: .color(night), style: StrokeStyle(lineWidth: 7, lineCap: .round))
-    c.draw(Text(rackets[k].icon).font(.system(size: 32)), at: p)
+    c.draw(art("racket\(k < 0 ? 10 : k)"), in: CGRect(x: p.x - 16, y: p.y - 24, width: 32, height: 56))
 }
 
-// (name, wins needed); the first character of each hat is what gets drawn
 let hats: [(String, Int)] = [("  No hat", 0), ("🧢 Cap", 0), ("🎀 Bow", 0), ("🎩 Top hat", 0), ("👑 Crown", 0), ("🕶 Shades", 0), ("👒 Sun hat", 0), ("🎧 Headphones", 0)]
 let courts: [(name: String, need: Int, color: Int)] = [
     ("Clay", 0, 0xC65D3B), ("Grass", 0, 0x4C8C4A), ("Hard court", 0, 0x2F6DB0), ("Midnight", 0, 0x171A3A), ("Sunset", 0, 0xD1495B), ("Ice", 0, 0x7FB7D9)]
@@ -616,7 +616,7 @@ struct ContentView: View {
         .foregroundColor(cream)
         .preferredColorScheme(.dark)
         .onChange(of: g.s.popTk) { _ in
-            let big = g.s.pop.hasPrefix("PERFECT") || g.s.pop == "SUPER!"
+            let big = g.s.pop.hasPrefix("PERFECT") || g.s.pop == "BULLSEYE!"
             UIImpactFeedbackGenerator(style: big ? .heavy : .light).impactOccurred()
         }
         .onChange(of: g.s.points) { _ in
@@ -704,7 +704,7 @@ struct ContentView: View {
             Text("How to play").font(serif(32))
             Text("Drag to move. Tilt your phone to aim. The ball is hit automatically when it reaches you.")
             Text("Shots are hit for you. Position is the skill: get there early and stand dead centre for a PERFECT power shot. Reaching far out gives a weak STRETCH shot. You stay near the baseline, and rallies get faster and faster. Chain power shots for a fire streak.")
-            Text("Perfect hits and lost points fill your FOCUS bar. When full, tap FOCUS during a rally to slow their ball. Get into a good spot while it lasts for a power shot.")
+            Text("Gold lane: aim your shot into the glowing lane for a BULLSEYE fireball. The lane moves after every bullseye and every point.")
             Text("Serve: tap to toss, tap again at the top. Hit diagonally into the box. Two faults lose the point.")
             Text("First to 5 points wins, and the serve changes every two points.")
             Text("Wild mode: roll a random racket with its own power. Normal mode: everyone plays with the same racket.")
@@ -766,7 +766,6 @@ struct ContentView: View {
         let s = g.s
         if s.winner >= 0 { return "PLAY AGAIN" }
         if s.started && !s.live && !s.over && s.server == g.side { return s.toss ? "HIT!" : "TOSS" }
-        if s.live && s.meter[g.side] >= 1 && s.focus == 0 { return "FOCUS" }
         return ""
     }
 
@@ -807,9 +806,7 @@ struct ContentView: View {
         VStack(spacing: 8) {
             board("You · " + rackets[g.s.racket[g.side]].name, g.side, sun)
             board((g.solo ? "CPU · " : "Them · ") + rackets[g.s.racket[1 - g.side]].name, 1 - g.side, teal)
-            meters
             court
-            aimBar
             TapPad(label: padLabel) { g.tap() }
             HStack {
                 Text(banner).font(serif(19)).lineLimit(1).minimumScaleFactor(0.6)
@@ -830,7 +827,7 @@ struct ContentView: View {
             Canvas { c, size in
                 var big = c
                 big.translateBy(x: size.width / 2, y: size.height / 2)
-                big.scaleBy(x: 3, y: 3)
+                big.scaleBy(x: 2.3, y: 2.3)
                 drawRacket(big, g.s.racket[me], .zero)
             }
             .frame(height: 130)
@@ -893,7 +890,7 @@ struct ContentView: View {
             Canvas { c0, _ in
                 var c = c0
                 if s.shake > 0 {
-                    c.translateBy(x: Double.random(in: -1...1) * Double(s.shake) * 0.7, y: Double.random(in: -1...1) * Double(s.shake) * 0.7)
+                    c.translateBy(x: sin(Double(s.shake) * 2.1) * Double(s.shake) * 0.5, y: cos(Double(s.shake) * 1.7) * Double(s.shake) * 0.35)
                 }
                 // perspective: wide court, far end smaller and higher
                 func sc(_ y: Double) -> CGFloat { CGFloat(0.66 + 0.34 * (flip ? 1 - y : y)) }
@@ -921,26 +918,17 @@ struct ContentView: View {
                 }
                 func ln(_ a: (Double, Double), _ b: (Double, Double), _ wd: CGFloat) { seg(P(a.0, a.1), P(b.0, b.1), cream, wd) }
 
-                // painted stadium at sunset
-                c.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)), with: .color(night))
-                c.draw(art("backdrop"), in: CGRect(x: 0, y: 0, width: w, height: h * 0.2))
-                // court: darker surround, mown stripes, lines
+                // painted stadium and court, drawn with the same projection as P()
+                c.fill(Path(CGRect(x: -20, y: -20, width: w + 40, height: h + 40)), with: .color(night))
+                c.draw(art("court\(courtSkin)"), in: CGRect(x: 0, y: 0, width: w, height: h))
                 let tone = rgb(courts[courtSkin].color)
-                c.fill(poly([P(-0.1, 0.0), P(1.1, 0.0), P(1.1, 1.0), P(-0.1, 1.0)]), with: .color(tone))
-                c.fill(poly([P(-0.1, 0.0), P(1.1, 0.0), P(1.1, 1.0), P(-0.1, 1.0)]), with: .color(Color.black.opacity(0.3)))
-                c.fill(poly([P(0.02, 0.08), P(0.98, 0.08), P(0.98, 0.92), P(0.02, 0.92)]), with: .color(tone))
-                for n in stride(from: 0, to: 8, by: 2) {
-                    let y0 = 0.08 + 0.84 * Double(n) / 8, y1 = 0.08 + 0.84 * Double(n + 1) / 8
-                    c.fill(poly([P(0.02, y0), P(0.98, y0), P(0.98, y1), P(0.02, y1)]), with: .color(Color.white.opacity(0.06)))
+                if s.started && !s.over && s.winner < 0 && (s.live || s.server == me) {   // the gold lane
+                    let y0 = me == 0 ? 0.1 : 0.58
+                    let lane = poly([P(s.hot - 0.08, y0), P(s.hot + 0.08, y0), P(s.hot + 0.08, y0 + 0.32), P(s.hot - 0.08, y0 + 0.32)])
+                    let on = abs(0.5 + s.aim[me] * 0.45 - s.hot) < 0.08
+                    c.fill(lane, with: .color(rgb(0xFFD24A).opacity(on ? 0.55 : 0.25)))
+                    c.stroke(lane, with: .color(rgb(0xFFD24A)), lineWidth: on ? 4 : 2)
                 }
-                c.fill(poly([P(0.02, 0.08), P(0.98, 0.08), P(0.98, 0.92), P(0.02, 0.92)]), with: .linearGradient(
-                    Gradient(colors: [Color.black.opacity(0.22), Color.white.opacity(0.1), Color.black.opacity(0.12)]),
-                    startPoint: CGPoint(x: 0, y: h * 0.2), endPoint: CGPoint(x: 0, y: h)))
-                ln((0.02, 0.08), (0.98, 0.08), 3); ln((0.02, 0.92), (0.98, 0.92), 3)
-                ln((0.02, 0.08), (0.02, 0.92), 2); ln((0.98, 0.08), (0.98, 0.92), 2)
-                ln((0.1, 0.08), (0.1, 0.92), 3); ln((0.9, 0.08), (0.9, 0.92), 3)
-                ln((0.1, 0.29), (0.9, 0.29), 2); ln((0.1, 0.71), (0.9, 0.71), 2)
-                ln((0.5, 0.29), (0.5, 0.71), 2)
                 if s.started && !s.live && !s.over && s.winner < 0 {   // light up the box being served into
                     let cx = g.rightSide(s.server) ? 0.3 : 0.7
                     let y0 = s.server == 0 ? 0.29 : 0.5
@@ -956,7 +944,7 @@ struct ContentView: View {
                     c.fill(oval(p, 17 * k, 5 * k), with: .color(Color.black.opacity(0.4)))
                     let swinging = s.popSide == i && s.tk - s.popTk < 14
                     let swing = swinging ? Double(s.tk - s.popTk) / 14 : -1
-                    let moved = i == me && abs(g.goal[0] - s.p[i][0]) < 0.004 ? false : (i == me || s.live)
+                    let moved = i == me && abs(g.goal[0] - s.p[i][0]) < 0.02 ? false : (i == me || s.live)
                     let phase = Int(s.p[i][0] * 40) % 2
                     let pose = swinging ? "swing" : (moved ? (phase == 0 ? "runa" : "runb") : "idle")
                     let lift: CGFloat = moved && phase == 0 ? 2 : 0
@@ -974,17 +962,7 @@ struct ContentView: View {
                     drawRacket(rc, g.rk(i), .zero)
                 }
                 figure(1 - me)
-                // net with mesh and posts
-                let nl = P(-0.02, 0.5), nr = P(1.02, 0.5), nlt = P(-0.02, 0.5, 0.11), nrt = P(1.02, 0.5, 0.11)
-                c.fill(poly([nl, nr, nrt, nlt]), with: .color(night.opacity(0.4)))
-                for n in 0...26 {
-                    let x = -0.02 + 1.04 * Double(n) / 26
-                    seg(P(x, 0.5), P(x, 0.5, 0.11), night.opacity(0.55), 1)
-                }
-                for z in [0.04, 0.08] { seg(P(-0.02, 0.5, z), P(1.02, 0.5, z), night.opacity(0.5), 1) }
-                seg(nlt, nrt, cream, 4)
-                seg(P(-0.02, 0.5), P(-0.02, 0.5, 0.14), night, 4)
-                seg(P(1.02, 0.5), P(1.02, 0.5, 0.14), night, 4)
+                c.draw(art("net"), in: CGRect(x: 0, y: 0, width: w, height: h))
                 figure(me)
 
                 // your aim: green is safe, orange is close to the line, red is out
@@ -1023,14 +1001,14 @@ struct ContentView: View {
                 let age = s.tk - s.popTk
                 if !s.pop.isEmpty && age >= 0 && age < 50 {
                     let q = P(s.p[s.popSide][0], s.p[s.popSide][1]), k = sc(s.p[s.popSide][1])
-                    let hot = s.pop.hasPrefix("PERFECT") || s.pop == "SUPER!"
+                    let hot = s.pop.hasPrefix("PERFECT") || s.pop == "BULLSEYE!"
                     if age < 18 {   // hit burst
                         c.stroke(oval(CGPoint(x: q.x, y: q.y - 30 * k), CGFloat(12 + age * 2) * k, CGFloat(12 + age * 2) * k), with: .color((hot ? sun : cream).opacity(1 - Double(age) / 18)), lineWidth: 3)
                     }
                     c.draw(Text(s.pop).font(serif(22)).foregroundColor(hot ? sun : cream), at: CGPoint(x: q.x, y: q.y - 84 * k - CGFloat(age) * 0.7))
                 }
                 if hidden { return }
-                let mirage = s.live && s.bounces == 0 && g.rk(s.hitter) == 7 && s.hitter != me
+                let mirage = s.live && s.bounces == 0 && g.rk(s.hitter) == 7 && s.hitter != me && (me == 0 ? s.by < 0.5 : s.by > 0.5)
                 for (n, q) in (mirage ? [] : g.trail).enumerated() {
                     let a = Double(n) / 12
                     let col = s.isSuper ? rgb(0xFF7A1A) : (s.power ? rgb(0xFF3B30) : rgb(balls[ballSkin].color))
@@ -1074,7 +1052,7 @@ struct ContentView: View {
                     }
                     let prog = min(1, CGFloat(190 - s.rt) / 90)
                     let out = s.note == 3
-                    if prog >= 1 { z.fill(oval(mid, 17, 14), with: .color(night.opacity(0.7))) }
+                    if prog >= 1 { z.fill(oval(mid, 16, 16), with: .color(night.opacity(0.7))) }
                     z.fill(oval(CGPoint(x: mid.x - (1 - prog) * 70, y: mid.y - (1 - prog) * 80), 15, 15), with: .color(lime.opacity(prog >= 1 ? 0.35 : 1)))
                     c.stroke(card, with: .color(cream), lineWidth: 3)
                     c.draw(Text(prog >= 1 ? (out ? "OUT" : "IN") : "REPLAY").font(serif(30)).foregroundColor(prog >= 1 && out ? rgb(0xFF3B30) : cream), at: CGPoint(x: mid.x, y: mid.y - 62))
