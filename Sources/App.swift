@@ -64,6 +64,43 @@ final class Game: NSObject, ObservableObject {
     private var normalMode = false
     var goal = [0.5, 0.88]
     private var zero = 0.0
+    private var prev = [[0.5, 0.88], [0.5, 0.12]]
+    private var run = [0.0, 0.0], drift = [0.0, 0.0]
+    private var moving = [0, 0], swingAt = [-99, -99], lastRally = 0
+    private(set) var leftSide = [false, false]
+
+    private func coming(_ i: Int) -> Bool { s.live && s.hitter != i && abs(s.by - s.p[i][1]) < 0.17 }
+
+    private func animate() {
+        for i in 0...1 {
+            let dx = s.p[i][0] - prev[i][0], dy = s.p[i][1] - prev[i][1]
+            let d = (dx * dx + dy * dy).squareRoot()
+            prev[i] = s.p[i]
+            if d > 0.002 { moving[i] = 8; run[i] += d } else if moving[i] > 0 { moving[i] -= 1 }
+            drift[i] = drift[i] * 0.7 + dy * 0.3
+            if coming(i) || (s.toss && s.server == i) { leftSide[i] = s.bx < s.p[i][0] - 0.01 }
+        }
+        if s.rally != lastRally {
+            if s.live && s.rally > 0 { swingAt[s.hitter] = tick }
+            lastRally = s.rally
+        }
+    }
+
+    // frame name, racket hand (in sprite pixels) and racket angle
+    func pose(_ i: Int) -> (String, CGFloat, CGFloat, Double) {
+        let a = tick - swingAt[i]
+        if a < 4 { return ("swing1", 252, 176, 60) }
+        if a < 10 { return ("swing2", 168, 138, -40) }
+        if a < 17 { return ("swing3", 150, 196, -70) }
+        if coming(i) || (s.toss && s.server == i) { return ("swing0", 262, 208, 115) }
+        if moving[i] > 0 {
+            let n = Int(run[i] * 30) % 6
+            let c = CGFloat(cos(Double(n) * Double.pi / 3))
+            return ("run\(n)", 232 + 10 * c, 208 - 14 * c, 40)
+        }
+        let n = (tick / 32) % 2
+        return ("idle\(n)", 235, 214 + CGFloat(n * 5), 25)
+    }
     // treat however you're holding the phone right now as straight
     func recenter() { zero = max(-0.25, min(0.25, motion.deviceMotion?.gravity.x ?? 0)) }
     private var freeze = 0
@@ -287,6 +324,7 @@ final class Game: NSObject, ObservableObject {
         let g = (motion.deviceMotion?.gravity.x ?? 0) - zero
         s.aim[side] = s.aim[side] * 0.75 + 0.25 * min(max(g / 0.25, -1), 1) * (side == 0 ? 1 : -1)
         advance(dt)
+        animate()
         if let t = remote {
             let o = 1 - side
             s.p[o] = [s.p[o][0] + (t[0] - s.p[o][0]) * 0.4, s.p[o][1] + (t[1] - s.p[o][1]) * 0.4]
@@ -375,6 +413,7 @@ final class Game: NSObject, ObservableObject {
         let reach = rk(i) == 8 ? 0.18 : 0.11
         let u = reach / 0.11
         let dx = abs(s.bx - s.p[i][0])
+        let cpuPlayer = solo && i == 1
         let lunge = dx >= reach && dx < reach + 0.08            // diving save
         guard past > -0.012 && past < 0.05 && (dx < reach || lunge) else { return }
         // positioning is the skill: be there early and dead centre
@@ -405,23 +444,22 @@ final class Game: NSObject, ObservableObject {
         var t = 1.2 * pow(0.945, Double(s.rally))
         if weak { t *= 1.15 }
         if s.power { t *= max(0.5, 0.78 - 0.05 * Double(s.streak)) }
-        t *= 1.06 - 0.14 * min(abs(s.aim[i]), 1)   // wide shots are faster, down the middle is slower
         t = max(t, 0.5)
-        if abs(tx - s.hot) < 0.08 && !lunge {   // hit the gold lane: fireball
-            t = max(0.42, t * 0.7)
-            s.power = true
-            s.isSuper = true
-            popup("BULLSEYE!", i)
-            moveLane()
+        var forward = i == 0 ? -drift[i] : drift[i]
+        if cpuPlayer { forward = [0.01, -0.01, 0, 0, 0].randomElement()! }
+        if forward > 0.0025 && !weak {            // stepping in: flat and fast
+            t = max(0.5, t * 0.82)
+            if !perfect { popup("DRIVE!", i) }
+        } else if forward < -0.0025 && !lunge {   // backing off: high, slow, deep
+            t *= 1.4
+            depth = Double.random(in: 0.34...0.39)
+            s.power = false
+            popup("LOB", i)
         }
         s.ax = k == 2 ? (tx > 0.5 ? -1.1 : 1.1) : 0
         if k == 4 { s.zz = true; s.ax = Bool.random() ? 1.8 : -1.8 }
         launch(tx, i == 0 ? 0.5 - depth : 0.5 + depth, t)
         if s.power { freeze = focused ? 6 : 3; s.shake = focused ? 12 : 6 }
-    }
-
-    private func moveLane() {
-        s.hot = [0.18, 0.34, 0.66, 0.82].filter { abs($0 - s.hot) > 0.2 }.randomElement() ?? 0.5
     }
 
     private func broadcast() {
@@ -456,7 +494,6 @@ final class Game: NSObject, ObservableObject {
         s.note = note
         s.over = true
         s.streak = 0
-        moveLane()
         s.focus = 0
         if note == 3 { s.outs[1 - w] += 1 }
         if s.serving && w == s.hitter { s.aces[w] += 1 }
@@ -704,7 +741,7 @@ struct ContentView: View {
             Text("How to play").font(serif(32))
             Text("Drag to move. Tilt your phone to aim. The ball is hit automatically when it reaches you.")
             Text("Shots are hit for you. Position is the skill: get there early and stand dead centre for a PERFECT power shot. Reaching far out gives a weak STRETCH shot. You stay near the baseline, and rallies get faster and faster. Chain power shots for a fire streak.")
-            Text("Gold lane: aim your shot into the glowing lane for a BULLSEYE fireball. The lane moves after every bullseye and every point.")
+            Text("Your feet shape the shot: move forward as you hit for a fast DRIVE, or pull back for a high LOB that buys time to recover.")
             Text("Serve: tap to toss, tap again at the top. Hit diagonally into the box. Two faults lose the point.")
             Text("First to 5 points wins, and the serve changes every two points.")
             Text("Wild mode: roll a random racket with its own power. Normal mode: everyone plays with the same racket.")
@@ -721,8 +758,8 @@ struct ContentView: View {
             VStack(spacing: 16) {
                 art("backdrop").resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 16)).padding(.horizontal, 16)
                 HStack(spacing: 60) {
-                    art("front_swing").resizable().scaledToFit()
-                    art("back_swing").resizable().scaledToFit().scaleEffect(x: -1, y: 1)
+                    art("front_swing1").resizable().scaledToFit()
+                    art("back_swing1").resizable().scaledToFit().scaleEffect(x: -1, y: 1)
                 }
                 .frame(height: 80)
                 VStack(spacing: -6) {
@@ -922,13 +959,6 @@ struct ContentView: View {
                 c.fill(Path(CGRect(x: -20, y: -20, width: w + 40, height: h + 40)), with: .color(night))
                 c.draw(art("court\(courtSkin)"), in: CGRect(x: 0, y: 0, width: w, height: h))
                 let tone = rgb(courts[courtSkin].color)
-                if s.started && !s.over && s.winner < 0 && (s.live || s.server == me) {   // the gold lane
-                    let y0 = me == 0 ? 0.1 : 0.58
-                    let lane = poly([P(s.hot - 0.08, y0), P(s.hot + 0.08, y0), P(s.hot + 0.08, y0 + 0.32), P(s.hot - 0.08, y0 + 0.32)])
-                    let on = abs(0.5 + s.aim[me] * 0.45 - s.hot) < 0.08
-                    c.fill(lane, with: .color(rgb(0xFFD24A).opacity(on ? 0.55 : 0.25)))
-                    c.stroke(lane, with: .color(rgb(0xFFD24A)), lineWidth: on ? 4 : 2)
-                }
                 if s.started && !s.live && !s.over && s.winner < 0 {   // light up the box being served into
                     let cx = g.rightSide(s.server) ? 0.3 : 0.7
                     let y0 = s.server == 0 ? 0.29 : 0.5
@@ -942,24 +972,19 @@ struct ContentView: View {
                     let rx = CGFloat(g.rk(i) == 8 ? 0.18 : 0.11) * w * sc(s.p[i][1])
                     c.fill(oval(p, rx, 5 * k), with: .color(cream.opacity(0.14)))
                     c.fill(oval(p, 17 * k, 5 * k), with: .color(Color.black.opacity(0.4)))
-                    let swinging = s.popSide == i && s.tk - s.popTk < 14
-                    let swing = swinging ? Double(s.tk - s.popTk) / 14 : -1
-                    let moved = i == me && abs(g.goal[0] - s.p[i][0]) < 0.02 ? false : (i == me || s.live)
-                    let phase = Int(s.p[i][0] * 40) % 2
-                    let pose = swinging ? "swing" : (moved ? (phase == 0 ? "runa" : "runb") : "idle")
-                    let lift: CGFloat = moved && phase == 0 ? 2 : 0
-                    func at(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint { CGPoint(x: p.x + dx * k, y: p.y + (dy - lift) * k) }
-                    c.draw(art((i == me ? "back_" : "front_") + pose),
-                           in: CGRect(x: p.x - 36 * k, y: p.y - (81 + lift) * k, width: 72 * k, height: 86 * k))
+                    let (name, hx, hy, angle) = g.pose(i)
+                    let mirror: CGFloat = g.leftSide[i] != flip && name.hasPrefix("swing") ? -1 : 1
+                    var body = c
+                    body.translateBy(x: p.x, y: p.y)
+                    body.scaleBy(x: mirror * k, y: k)
+                    body.draw(art((i == me ? "back_" : "front_") + name), in: CGRect(x: -36, y: -81, width: 72, height: 86))
                     if s.hat[i] > 0, let e = hats[s.hat[i]].0.first {
-                        c.draw(Text(String(e)).font(.system(size: 22 * k)), at: at(0, -74))
+                        c.draw(Text(String(e)).font(.system(size: 22 * k)), at: CGPoint(x: p.x, y: p.y - 74 * k))
                     }
-                    var rc = c
-                    rc.translateBy(x: p.x + 22 * k, y: p.y - (32 + lift) * k)
-                    if swing >= 0 { rc.rotate(by: .degrees(80 - swing * 200)) }
-                    rc.translateBy(x: 6 * k, y: -6 * k)
-                    rc.scaleBy(x: k, y: k)
-                    drawRacket(rc, g.rk(i), .zero)
+                    var rc = body
+                    rc.translateBy(x: (hx - 150) * 0.24, y: (hy - 340) * 0.239)
+                    rc.rotate(by: .degrees(angle))
+                    drawRacket(rc, g.rk(i), CGPoint(x: 0, y: -22))
                 }
                 figure(1 - me)
                 c.draw(art("net"), in: CGRect(x: 0, y: 0, width: w, height: h))
